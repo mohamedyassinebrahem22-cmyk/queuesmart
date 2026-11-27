@@ -14,6 +14,8 @@ DATABASE = os.path.join(BASE_DIR, "queuesmart.db")
 SCHEMA = os.path.join(BASE_DIR, "database", "schema.sql")
 
 
+# ---------- Base de données ----------
+
 def get_db():
     connexion = sqlite3.connect(DATABASE)
     connexion.row_factory = sqlite3.Row
@@ -32,6 +34,8 @@ if not os.path.exists(DATABASE):
     init_db()
 
 
+# ---------- Outils ----------
+
 def connexion_requise(fonction):
     """Réserve une page aux commerçants connectés."""
     @wraps(fonction)
@@ -42,6 +46,18 @@ def connexion_requise(fonction):
         return fonction(*args, **kwargs)
     return verifier
 
+
+def get_file(commerce_id):
+    """Retourne la file du commerce, ou None s'il n'en a pas."""
+    db = get_db()
+    ma_file = db.execute(
+        "SELECT * FROM File WHERE id_commerce = ?", (commerce_id,)
+    ).fetchone()
+    db.close()
+    return ma_file
+
+
+# ---------- Accueil, inscription, connexion ----------
 
 @app.route("/")
 def accueil():
@@ -104,16 +120,69 @@ def connexion():
     return render_template("connexion.html")
 
 
-@app.route("/tableau-de-bord")
-@connexion_requise
-def tableau_de_bord():
-    return render_template("tableau_de_bord.html")
-
-
 @app.route("/deconnexion")
 def deconnexion():
     session.clear()
     return redirect(url_for("connexion"))
+
+
+# ---------- Tableau de bord et file ----------
+
+@app.route("/tableau-de-bord")
+@connexion_requise
+def tableau_de_bord():
+    ma_file = get_file(session["commerce_id"])
+    return render_template("tableau_de_bord.html", ma_file=ma_file)
+
+
+@app.route("/file/creer", methods=["GET", "POST"])
+@connexion_requise
+def creer_file():
+    if get_file(session["commerce_id"]):
+        flash("Vous avez déjà une file.")
+        return redirect(url_for("tableau_de_bord"))
+
+    if request.method == "POST":
+        nom = request.form["nom"].strip()
+        duree = request.form["duree_depart"].strip()
+
+        if not nom:
+            flash("Le nom du service est obligatoire.")
+        else:
+            try:
+                duree = int(duree)
+                if duree < 1:
+                    raise ValueError
+            except ValueError:
+                duree = 10  # valeur par défaut si la durée est absente ou invalide
+
+            db = get_db()
+            db.execute(
+                "INSERT INTO File (nom, duree_depart, statut, id_commerce) "
+                "VALUES (?, ?, 'fermee', ?)",
+                (nom, duree, session["commerce_id"]),
+            )
+            db.commit()
+            db.close()
+            flash("File créée. Elle est fermée : ouvrez-la quand vous êtes prêt.")
+            return redirect(url_for("tableau_de_bord"))
+    return render_template("creer_file.html")
+
+
+@app.route("/file/statut", methods=["POST"])
+@connexion_requise
+def changer_statut():
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        return redirect(url_for("creer_file"))
+
+    nouveau = "fermee" if ma_file["statut"] == "ouverte" else "ouverte"
+    db = get_db()
+    db.execute("UPDATE File SET statut = ? WHERE id = ?", (nouveau, ma_file["id"]))
+    db.commit()
+    db.close()
+    flash("La file est maintenant " + ("ouverte." if nouveau == "ouverte" else "fermée."))
+    return redirect(url_for("tableau_de_bord"))
 
 
 if __name__ == "__main__":

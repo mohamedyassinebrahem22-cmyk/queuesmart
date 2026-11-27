@@ -1,8 +1,13 @@
 import os
 import sqlite3
-from flask import Flask
+from functools import wraps
+
+from flask import (Flask, render_template, request, redirect,
+                   url_for, session, flash)
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
+app.secret_key = "remplace-moi-par-une-longue-phrase-secrete"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, "queuesmart.db")
@@ -27,20 +32,88 @@ if not os.path.exists(DATABASE):
     init_db()
 
 
+def connexion_requise(fonction):
+    """Réserve une page aux commerçants connectés."""
+    @wraps(fonction)
+    def verifier(*args, **kwargs):
+        if "commerce_id" not in session:
+            flash("Veuillez vous connecter.")
+            return redirect(url_for("connexion"))
+        return fonction(*args, **kwargs)
+    return verifier
+
+
 @app.route("/")
 def accueil():
-    return "QueueSmart fonctionne !"
+    if "commerce_id" in session:
+        return redirect(url_for("tableau_de_bord"))
+    return redirect(url_for("connexion"))
 
 
-@app.route("/test-db")
-def test_db():
-    connexion = get_db()
-    lignes = connexion.execute(
-        "SELECT name FROM sqlite_master "
-        "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-    ).fetchall()
-    connexion.close()
-    return "Tables : " + ", ".join(ligne["name"] for ligne in lignes)
+@app.route("/inscription", methods=["GET", "POST"])
+def inscription():
+    if request.method == "POST":
+        nom = request.form["nom"].strip()
+        adresse = request.form["adresse"].strip()
+        email = request.form["email"].strip().lower()
+        mot_de_passe = request.form["mot_de_passe"]
+
+        if not nom or not adresse or not email or not mot_de_passe:
+            flash("Tous les champs sont obligatoires.")
+        elif "@" not in email:
+            flash("L'email n'est pas valide.")
+        elif len(mot_de_passe) < 8:
+            flash("Le mot de passe doit contenir au moins 8 caractères.")
+        else:
+            db = get_db()
+            try:
+                db.execute(
+                    "INSERT INTO Commerce (nom, adresse, email, mot_de_passe_hache) "
+                    "VALUES (?, ?, ?, ?)",
+                    (nom, adresse, email, generate_password_hash(mot_de_passe)),
+                )
+                db.commit()
+            except sqlite3.IntegrityError:
+                flash("Cet email est déjà utilisé.")
+            else:
+                flash("Compte créé. Vous pouvez vous connecter.")
+                return redirect(url_for("connexion"))
+            finally:
+                db.close()
+    return render_template("inscription.html")
+
+
+@app.route("/connexion", methods=["GET", "POST"])
+def connexion():
+    if request.method == "POST":
+        email = request.form["email"].strip().lower()
+        mot_de_passe = request.form["mot_de_passe"]
+
+        db = get_db()
+        commerce = db.execute(
+            "SELECT * FROM Commerce WHERE email = ?", (email,)
+        ).fetchone()
+        db.close()
+
+        if commerce and check_password_hash(commerce["mot_de_passe_hache"], mot_de_passe):
+            session.clear()
+            session["commerce_id"] = commerce["id"]
+            session["commerce_nom"] = commerce["nom"]
+            return redirect(url_for("tableau_de_bord"))
+        flash("Email ou mot de passe incorrect.")
+    return render_template("connexion.html")
+
+
+@app.route("/tableau-de-bord")
+@connexion_requise
+def tableau_de_bord():
+    return render_template("tableau_de_bord.html")
+
+
+@app.route("/deconnexion")
+def deconnexion():
+    session.clear()
+    return redirect(url_for("connexion"))
 
 
 if __name__ == "__main__":

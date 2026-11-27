@@ -2,6 +2,25 @@
 {% block titre %}Tableau de bord{% endblock %}
 {% block contenu %}
   <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
-  <p>Le tableau de bord arrive bientôt.</p>
+
+  {% if ma_file %}
+    <p class="sous-titre">{{ ma_file["nom"] }}</p>
+
+    {% if ma_file["statut"] == "ouverte" %}
+      <span class="pastille ouverte">File ouverte</span>
+    {% else %}
+      <span class="pastille fermee">File fermée</span>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('changer_statut') }}">
+      <button type="submit">
+        {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
+      </button>
+    </form>
+  {% else %}
+    <p>Vous n'avez pas encore de file.</p>
+    <p><a href="{{ url_for('creer_file') }}">Créer ma file</a></p>
+  {% endif %}
+
   <p><a href="{{ url_for('deconnexion') }}">Se déconnecter</a></p>
 {% endblock %}

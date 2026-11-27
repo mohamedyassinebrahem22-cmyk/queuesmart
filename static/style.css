@@ -1,0 +1,45 @@
+body {
+  margin: 0;
+  background: #eef3f6;
+  font-family: system-ui, Arial, sans-serif;
+  color: #14243a;
+}
+.carte {
+  max-width: 420px;
+  margin: 40px auto;
+  padding: 24px;
+  background: #fff;
+  border: 1px solid #d3dde5;
+  border-radius: 14px;
+}
+h1 { margin: 0 0 4px; }
+.sous-titre { color: #5b6b7e; margin-top: 0; }
+label { display: block; margin-bottom: 14px; font-weight: 600; }
+input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid #d3dde5;
+  border-radius: 10px;
+  font-size: 16px;
+}
+button {
+  width: 100%;
+  padding: 12px;
+  background: #0b7f86;
+  color: #fff;
+  border: 0;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.message {
+  background: #fff3cf;
+  color: #6b4a00;
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+a { color: #0b7f86; }

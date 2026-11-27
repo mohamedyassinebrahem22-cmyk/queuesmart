@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block titre %}Créer la file{% endblock %}
+{% block contenu %}
+  <h1>Créer votre file</h1>
+  <form method="post">
+    <label>Nom du service
+      <input type="text" name="nom" placeholder="Coiffure" required>
+    </label>
+    <label>Durée moyenne de départ (minutes)
+      <input type="number" name="duree_depart" value="10" min="1">
+    </label>
+    <p class="sous-titre">Cette durée servira au début, puis sera corrigée avec les services réels.</p>
+    <button type="submit">Créer la file</button>
+  </form>
+  <p><a href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a></p>
+{% endblock %}

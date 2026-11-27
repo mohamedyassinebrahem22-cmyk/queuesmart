@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block titre %}Tableau de bord{% endblock %}
+{% block contenu %}
+  <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
+  <p>Le tableau de bord arrive bientôt.</p>
+  <p><a href="{{ url_for('deconnexion') }}">Se déconnecter</a></p>
+{% endblock %}

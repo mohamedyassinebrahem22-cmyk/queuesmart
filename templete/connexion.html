@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block titre %}Connexion{% endblock %}
+{% block contenu %}
+  <h1>QueueSmart</h1>
+  <p class="sous-titre">Espace commerçant</p>
+  <form method="post">
+    <label>Email
+      <input type="email" name="email" required>
+    </label>
+    <label>Mot de passe
+      <input type="password" name="mot_de_passe" required>
+    </label>
+    <button type="submit">Se connecter</button>
+  </form>
+  <p><a href="{{ url_for('inscription') }}">Pas encore de compte ? S'inscrire</a></p>
+{% endblock %}

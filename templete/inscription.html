@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block titre %}Inscription{% endblock %}
+{% block contenu %}
+  <h1>QueueSmart</h1>
+  <p class="sous-titre">Espace commerçant : créer un compte</p>
+  <form method="post">
+    <label>Nom du commerce
+      <input type="text" name="nom" required>
+    </label>
+    <label>Adresse
+      <input type="text" name="adresse" required>
+    </label>
+    <label>Email
+      <input type="email" name="email" required>
+    </label>
+    <label>Mot de passe (8 caractères minimum)
+      <input type="password" name="mot_de_passe" minlength="8" required>
+    </label>
+    <button type="submit">Créer mon compte</button>
+  </form>
+  <p><a href="{{ url_for('connexion') }}">Déjà un compte ? Se connecter</a></p>
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block titre %}Mon ticket{% endblock %}
+{% block contenu %}
+  <p class="sous-titre">{{ t["commerce_nom"] }} · {{ t["file_nom"] }}</p>
+
+  <div class="ticket">
+    <div class="num">n° {{ t["numero"] }}</div>
+    <div class="sous-titre">{{ t["prenom"] }}</div>
+  </div>
+
+  {% if t["statut"] == "en_attente" %}
+    <div class="stats">
+      <div class="stat"><b>{{ devant + 1 }}</b><span>votre position</span></div>
+      <div class="stat"><b>{{ devant }}</b><span>personne{{ "s" if devant > 1 else "" }} devant vous</span></div>
+    </div>
+    <div class="stat grand">
+      <b>{{ attente }}</b>
+      <span>Temps d’attente estimé (h : min : s)</span>
+    </div>
+    <p class="sous-titre">Le compte à rebours en direct sera ajouté à l’étape suivante.</p>
+  {% elif t["statut"] == "appele" %}
+    <p class="message ok"><b>C’est votre tour.</b> Présentez-vous au commerce.</p>
+  {% elif t["statut"] == "servi" %}
+    <p class="message ok">Merci, votre passage est terminé.</p>
+  {% elif t["statut"] == "absent" %}
+    <p class="message">Vous avez été marqué absent.</p>
+  {% else %}
+    <p class="message">Ce ticket est annulé.</p>
+  {% endif %}
+{% endblock %}

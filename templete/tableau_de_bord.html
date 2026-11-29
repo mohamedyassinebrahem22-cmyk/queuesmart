@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block titre %}Tableau de bord{% endblock %}
+{% block classe %} large{% endblock %}
 {% block contenu %}
   <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
 
@@ -12,15 +13,86 @@
       <span class="pastille fermee">File fermée</span>
     {% endif %}
 
-    <form method="post" action="{{ url_for('changer_statut') }}">
-      <button type="submit">
-        {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
-      </button>
+    <div class="actions">
+      <form method="post" action="{{ url_for('changer_statut') }}">
+        <button type="submit" class="secondaire">
+          {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
+        </button>
+      </form>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><b>{{ en_attente }}</b><span>en attente</span></div>
+      <div class="stat"><b>{{ servis }}</b><span>servis</span></div>
+      <div class="stat">
+        <b>{{ moyenne|hms }}</b>
+        <span>durée moyenne{% if not reelle %} (départ){% endif %}</span>
+      </div>
+    </div>
+
+    {% if en_cours %}
+      <div class="encours">
+        Service en cours : ticket n° {{ en_cours["numero"] }} · {{ en_cours["prenom"] }} ·
+        <b id="chrono" data-ecoule="{{ en_cours['ecoule'] }}">{{ en_cours["ecoule"]|hms }}</b>
+      </div>
+      <div class="actions">
+        <form method="post" action="{{ url_for('cloturer_ticket', ticket_id=en_cours['id']) }}">
+          <button type="submit" name="resultat" value="servi" class="secondaire">Servi</button>
+        </form>
+        <form method="post" action="{{ url_for('cloturer_ticket', ticket_id=en_cours['id']) }}">
+          <button type="submit" name="resultat" value="absent" class="secondaire">Absent</button>
+        </form>
+      </div>
+    {% else %}
+      <p class="sous-titre">Aucun service en cours.</p>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('appeler_suivant') }}">
+      <button type="submit" {% if en_cours or en_attente == 0 %}disabled{% endif %}>Appeler le suivant</button>
     </form>
+
+    <h2>Tickets</h2>
+    {% if tickets %}
+      <div class="defilement">
+        <table>
+          <tr><th>Ticket</th><th>Client</th><th>Statut</th><th>Créé à</th><th>Durée</th></tr>
+          {% for t in tickets %}
+            <tr>
+              <td>n° {{ t["numero"] }}</td>
+              <td>{{ t["prenom"] }}</td>
+              <td><span class="badge b-{{ t['statut'] }}">{{ LIBELLES[t["statut"]] }}</span></td>
+              <td>{{ t["heure"] }}</td>
+              <td>{% if t["duree"] is not none %}{{ t["duree"]|hms }}{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </table>
+      </div>
+    {% else %}
+      <p>Aucun client en attente.</p>
+    {% endif %}
+
+    <p><a href="{{ url_for('page_file', file_id=ma_file['id']) }}" target="_blank">Voir la page client de ma file</a></p>
   {% else %}
-    <p>Vous n'avez pas encore de file.</p>
+    <p>Vous n’avez pas encore de file.</p>
     <p><a href="{{ url_for('creer_file') }}">Créer ma file</a></p>
   {% endif %}
 
   <p><a href="{{ url_for('deconnexion') }}">Se déconnecter</a></p>
+
+  <script>
+    // Chronomètre du service en cours
+    (function () {
+      var el = document.getElementById("chrono");
+      if (!el) return;
+      var s = parseInt(el.dataset.ecoule, 10);
+      function p(n) { return n < 10 ? "0" + n : "" + n; }
+      function afficher() {
+        el.textContent = p(Math.floor(s / 3600)) + ":" + p(Math.floor(s % 3600 / 60)) + ":" + p(s % 60);
+      }
+      afficher();
+      setInterval(function () { s++; afficher(); }, 1000);
+    })();
+    // Actualisation automatique de la liste toutes les 10 secondes
+    setTimeout(function () { location.reload(); }, 10000);
+  </script>
 {% endblock %}

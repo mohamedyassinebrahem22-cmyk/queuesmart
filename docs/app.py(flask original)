@@ -3,7 +3,7 @@ import sqlite3
 from functools import wraps
 
 from flask import (Flask, render_template, request, redirect,
-                   url_for, session, flash)
+                   url_for, session, flash, jsonify)
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
@@ -72,15 +72,6 @@ def formater_duree(secondes):
     return f"{heures:02d}:{minutes:02d}:{secondes:02d}"
 
 
-def compter_devant(db, ticket):
-    """Nombre de personnes devant ce ticket (en attente ou en cours de service)."""
-    return db.execute(
-        "SELECT COUNT(*) FROM Ticket "
-        "WHERE id_file = ? AND numero < ? AND statut IN ('en_attente', 'appele')",
-        (ticket["id_file"], ticket["numero"]),
-    ).fetchone()[0]
-
-
 def duree_moyenne(db, file_id, duree_depart):
     """Durée moyenne d'un service, en secondes.
 
@@ -108,6 +99,52 @@ def ticket_en_cours(db, file_id):
         "FROM Ticket WHERE id_file = ? AND statut = 'appele'",
         (file_id,),
     ).fetchone()
+
+
+def devant_et_reste(db, file_id, numero_limite, moyenne):
+    """Personnes devant un numéro et temps d'attente restant (en secondes).
+
+    - un client en attente compte pour une durée moyenne entière ;
+    - le client déjà appelé compte pour ce qu'il reste de sa durée moyenne
+      (0 si son service dépasse déjà la moyenne).
+    """
+    lignes = db.execute(
+        "SELECT statut, "
+        "CAST((julianday('now') - julianday(heure_appel)) * 86400 AS INTEGER) AS ecoule "
+        "FROM Ticket "
+        "WHERE id_file = ? AND numero < ? AND statut IN ('en_attente', 'appele')",
+        (file_id, numero_limite),
+    ).fetchall()
+    reste = 0
+    for ligne in lignes:
+        if ligne["statut"] == "appele":
+            reste += max(0, moyenne - (ligne["ecoule"] or 0))
+        else:
+            reste += moyenne
+    return len(lignes), reste
+
+
+def charger_ticket(db, ticket_id):
+    """Ticket avec le nom de sa file et de son commerce."""
+    return db.execute(
+        "SELECT Ticket.*, File.nom AS file_nom, File.duree_depart, "
+        "Commerce.nom AS commerce_nom "
+        "FROM Ticket "
+        "JOIN File ON File.id = Ticket.id_file "
+        "JOIN Commerce ON Commerce.id = File.id_commerce "
+        "WHERE Ticket.id = ?",
+        (ticket_id,),
+    ).fetchone()
+
+
+def calculer_etat(db, ticket):
+    """État du ticket : statut, personnes devant, position, temps restant."""
+    devant, reste = 0, 0
+    if ticket["statut"] == "en_attente":
+        moyenne, _ = duree_moyenne(db, ticket["id_file"], ticket["duree_depart"])
+        devant, reste = devant_et_reste(db, ticket["id_file"], ticket["numero"], moyenne)
+    return {"statut": ticket["statut"], "devant": devant,
+            "position": devant + 1, "reste": reste}
 
 
 @app.context_processor
@@ -348,6 +385,39 @@ def cloturer_ticket(ticket_id):
     return redirect(url_for("tableau_de_bord"))
 
 
+@app.route("/file/simuler", methods=["POST"])
+@connexion_requise
+def simuler_client():
+    """OUTIL DE TEST : ajoute un faux client dans la file (à supprimer à la fin)."""
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        return redirect(url_for("creer_file"))
+    if ma_file["statut"] != "ouverte":
+        flash("Ouvrez la file pour simuler un client.")
+        return redirect(url_for("tableau_de_bord"))
+
+    noms = ["Yassine", "Imen", "Walid", "Rim", "Hatem", "Nour"]
+    db = get_db()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        dernier = db.execute(
+            "SELECT COALESCE(MAX(numero), 0) FROM Ticket WHERE id_file = ?",
+            (ma_file["id"],),
+        ).fetchone()[0]
+        numero = dernier + 1
+        prenom = noms[(numero - 1) % len(noms)]
+        db.execute(
+            "INSERT INTO Ticket (numero, prenom, statut, id_file) "
+            "VALUES (?, ?, 'en_attente', ?)",
+            (numero, prenom, ma_file["id"]),
+        )
+        db.commit()
+    finally:
+        db.close()
+    flash(f"Client de test ajouté : ticket n° {numero} ({prenom}).")
+    return redirect(url_for("tableau_de_bord"))
+
+
 # ---------- Côté client : page de la file et ticket ----------
 
 @app.route("/f/<int:file_id>")
@@ -364,16 +434,12 @@ def page_file(file_id):
         db.close()
         return render_template("file_introuvable.html"), 404
 
-    en_attente = db.execute(
-        "SELECT COUNT(*) FROM Ticket "
-        "WHERE id_file = ? AND statut IN ('en_attente', 'appele')",
-        (file_id,),
-    ).fetchone()[0]
+    moyenne, _ = duree_moyenne(db, file_id, ma_file["duree_depart"])
+    en_attente, reste = devant_et_reste(db, file_id, 10**9, moyenne)
     db.close()
 
-    attente = formater_duree(en_attente * ma_file["duree_depart"] * 60)
     return render_template("page_file.html", f=ma_file,
-                           en_attente=en_attente, attente=attente)
+                           en_attente=en_attente, attente=formater_duree(reste))
 
 
 @app.route("/f/<int:file_id>/ticket", methods=["POST"])
@@ -433,27 +499,56 @@ def prendre_ticket(file_id):
 
 @app.route("/ticket/<int:ticket_id>")
 def suivi_ticket(ticket_id):
-    """Page « Mon ticket » (le compte à rebours en direct viendra à l'étape suivante)."""
+    """UC3 : page de suivi du ticket (la mise à jour en direct se fait en JavaScript)."""
     db = get_db()
-    ticket = db.execute(
-        "SELECT Ticket.*, File.nom AS file_nom, File.duree_depart, "
-        "Commerce.nom AS commerce_nom "
-        "FROM Ticket "
-        "JOIN File ON File.id = Ticket.id_file "
-        "JOIN Commerce ON Commerce.id = File.id_commerce "
-        "WHERE Ticket.id = ?",
-        (ticket_id,),
-    ).fetchone()
+    ticket = charger_ticket(db, ticket_id)
+    if ticket is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+    etat = calculer_etat(db, ticket)
+    db.close()
+    return render_template("suivi_ticket.html", t=ticket,
+                           devant=etat["devant"], reste=etat["reste"])
+
+
+@app.route("/ticket/<int:ticket_id>/etat")
+def etat_ticket(ticket_id):
+    """Renvoie l'état du ticket en JSON : la page l'interroge toutes les 5 secondes."""
+    db = get_db()
+    ticket = charger_ticket(db, ticket_id)
+    if ticket is None:
+        db.close()
+        return jsonify({"erreur": "introuvable"}), 404
+    etat = calculer_etat(db, ticket)
+    db.close()
+    return jsonify(etat)
+
+
+@app.route("/ticket/<int:ticket_id>/annuler", methods=["POST"])
+def annuler_ticket(ticket_id):
+    """UC5 : le client annule son ticket (seulement s'il est encore en attente)."""
+    if session.get("ticket_id") != ticket_id:
+        flash("Vous ne pouvez annuler que votre propre ticket.")
+        return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+    db = get_db()
+    ticket = db.execute("SELECT * FROM Ticket WHERE id = ?", (ticket_id,)).fetchone()
     if ticket is None:
         db.close()
         return render_template("file_introuvable.html"), 404
 
-    devant = compter_devant(db, ticket)
+    if ticket["statut"] != "en_attente":
+        flash("Ce ticket ne peut plus être annulé (déjà appelé ou terminé).")
+    else:
+        db.execute(
+            "UPDATE Ticket SET statut = 'annule' "
+            "WHERE id = ? AND statut = 'en_attente'",
+            (ticket_id,),
+        )
+        db.commit()
+        flash("Votre ticket est annulé.")
     db.close()
-
-    attente = formater_duree(devant * ticket["duree_depart"] * 60)
-    return render_template("suivi_ticket.html", t=ticket,
-                           devant=devant, attente=attente)
+    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
 
 
 if __name__ == "__main__":

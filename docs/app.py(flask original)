@@ -57,6 +57,22 @@ def get_file(commerce_id):
     return ma_file
 
 
+def formater_duree(secondes):
+    """Transforme des secondes en texte HH:MM:SS."""
+    heures, reste = divmod(int(secondes), 3600)
+    minutes, secondes = divmod(reste, 60)
+    return f"{heures:02d}:{minutes:02d}:{secondes:02d}"
+
+
+def compter_devant(db, ticket):
+    """Nombre de personnes devant ce ticket (en attente ou en cours de service)."""
+    return db.execute(
+        "SELECT COUNT(*) FROM Ticket "
+        "WHERE id_file = ? AND numero < ? AND statut IN ('en_attente', 'appele')",
+        (ticket["id_file"], ticket["numero"]),
+    ).fetchone()[0]
+
+
 # ---------- Accueil, inscription, connexion ----------
 
 @app.route("/")
@@ -126,7 +142,7 @@ def deconnexion():
     return redirect(url_for("connexion"))
 
 
-# ---------- Tableau de bord et file ----------
+# ---------- Tableau de bord et file (commerçant) ----------
 
 @app.route("/tableau-de-bord")
 @connexion_requise
@@ -183,6 +199,114 @@ def changer_statut():
     db.close()
     flash("La file est maintenant " + ("ouverte." if nouveau == "ouverte" else "fermée."))
     return redirect(url_for("tableau_de_bord"))
+
+
+# ---------- Côté client : page de la file et ticket ----------
+
+@app.route("/f/<int:file_id>")
+def page_file(file_id):
+    """UC1 : page d'accueil de la file, vue par le client."""
+    db = get_db()
+    ma_file = db.execute(
+        "SELECT File.*, Commerce.nom AS commerce_nom "
+        "FROM File JOIN Commerce ON Commerce.id = File.id_commerce "
+        "WHERE File.id = ?",
+        (file_id,),
+    ).fetchone()
+    if ma_file is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    en_attente = db.execute(
+        "SELECT COUNT(*) FROM Ticket "
+        "WHERE id_file = ? AND statut IN ('en_attente', 'appele')",
+        (file_id,),
+    ).fetchone()[0]
+    db.close()
+
+    attente = formater_duree(en_attente * ma_file["duree_depart"] * 60)
+    return render_template("page_file.html", f=ma_file,
+                           en_attente=en_attente, attente=attente)
+
+
+@app.route("/f/<int:file_id>/ticket", methods=["POST"])
+def prendre_ticket(file_id):
+    """UC2 : le client prend un ticket."""
+    db = get_db()
+    ma_file = db.execute("SELECT * FROM File WHERE id = ?", (file_id,)).fetchone()
+    if ma_file is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    # Cas particulier : la file est fermée
+    if ma_file["statut"] != "ouverte":
+        db.close()
+        flash("La file est fermée : impossible de prendre un ticket.")
+        return redirect(url_for("page_file", file_id=file_id))
+
+    # Cas particulier : ce téléphone a déjà un ticket actif dans cette file
+    ancien_id = session.get("ticket_id")
+    if ancien_id:
+        actif = db.execute(
+            "SELECT id FROM Ticket "
+            "WHERE id = ? AND id_file = ? AND statut IN ('en_attente', 'appele')",
+            (ancien_id, file_id),
+        ).fetchone()
+        if actif:
+            db.close()
+            flash("Vous avez déjà un ticket actif.")
+            return redirect(url_for("suivi_ticket", ticket_id=ancien_id))
+
+    prenom = request.form.get("prenom", "").strip()[:50]
+
+    try:
+        # BEGIN IMMEDIATE bloque les autres écritures pendant qu'on calcule le numéro :
+        # deux clients simultanés ne peuvent donc pas obtenir le même numéro.
+        db.execute("BEGIN IMMEDIATE")
+        dernier = db.execute(
+            "SELECT COALESCE(MAX(numero), 0) FROM Ticket WHERE id_file = ?",
+            (file_id,),
+        ).fetchone()[0]
+        numero = dernier + 1
+        if not prenom:
+            prenom = f"Client {numero}"
+        curseur = db.execute(
+            "INSERT INTO Ticket (numero, prenom, statut, id_file) "
+            "VALUES (?, ?, 'en_attente', ?)",
+            (numero, prenom, file_id),
+        )
+        db.commit()
+        ticket_id = curseur.lastrowid
+    finally:
+        db.close()
+
+    session["ticket_id"] = ticket_id
+    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+
+@app.route("/ticket/<int:ticket_id>")
+def suivi_ticket(ticket_id):
+    """Page « Mon ticket » (le compte à rebours en direct viendra à l'étape suivante)."""
+    db = get_db()
+    ticket = db.execute(
+        "SELECT Ticket.*, File.nom AS file_nom, File.duree_depart, "
+        "Commerce.nom AS commerce_nom "
+        "FROM Ticket "
+        "JOIN File ON File.id = Ticket.id_file "
+        "JOIN Commerce ON Commerce.id = File.id_commerce "
+        "WHERE Ticket.id = ?",
+        (ticket_id,),
+    ).fetchone()
+    if ticket is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    devant = compter_devant(db, ticket)
+    db.close()
+
+    attente = formater_duree(devant * ticket["duree_depart"] * 60)
+    return render_template("suivi_ticket.html", t=ticket,
+                           devant=devant, attente=attente)
 
 
 if __name__ == "__main__":

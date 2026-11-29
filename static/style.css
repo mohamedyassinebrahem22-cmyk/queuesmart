@@ -98,3 +98,4 @@ th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #d3dde5; }
 .b-appele { background: #fff3cf; color: #6b4a00; }
 .b-servi { background: #dff5e8; color: #14623a; }
 .b-absent, .b-annule { background: #fde4e1; color: #8a2a1f; }
+[hidden] { display: none !important; }

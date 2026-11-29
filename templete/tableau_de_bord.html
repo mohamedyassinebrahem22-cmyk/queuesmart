@@ -13,11 +13,14 @@
       <span class="pastille fermee">File fermée</span>
     {% endif %}
 
-    <div class="actions">
+        <div class="actions">
       <form method="post" action="{{ url_for('changer_statut') }}">
         <button type="submit" class="secondaire">
           {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
         </button>
+      </form>
+      <form method="post" action="{{ url_for('simuler_client') }}">
+        <button type="submit" class="secondaire">Simuler un client (test)</button>
       </form>
     </div>
 

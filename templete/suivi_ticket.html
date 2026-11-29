@@ -10,21 +10,133 @@
 
   {% if t["statut"] == "en_attente" %}
     <div class="stats">
-      <div class="stat"><b>{{ devant + 1 }}</b><span>votre position</span></div>
-      <div class="stat"><b>{{ devant }}</b><span>personne{{ "s" if devant > 1 else "" }} devant vous</span></div>
+      <div class="stat"><b id="position">{{ devant + 1 }}</b><span>votre position</span></div>
+      <div class="stat">
+        <b id="devant">{{ devant }}</b>
+        <span id="devant-lib">personne{{ "s" if devant > 1 else "" }} devant vous</span>
+      </div>
     </div>
+
     <div class="stat grand">
-      <b>{{ attente }}</b>
+      <b id="compte">{{ reste|hms }}</b>
       <span>Temps d’attente estimé (h : min : s)</span>
     </div>
-    <p class="sous-titre">Le compte à rebours en direct sera ajouté à l’étape suivante.</p>
+
+    <p id="alerte" class="message" hidden></p>
+    <button id="btn-notif" type="button" class="secondaire" hidden>Activer les notifications</button>
+
+    <form method="post" action="{{ url_for('annuler_ticket', ticket_id=t['id']) }}"
+          onsubmit="return confirm('Voulez-vous vraiment annuler votre ticket ?');">
+      <button type="submit" class="secondaire">Annuler mon ticket</button>
+    </form>
+    <p id="maj" class="sous-titre">Mise à jour automatique toutes les 5 secondes.</p>
+
   {% elif t["statut"] == "appele" %}
     <p class="message ok"><b>C’est votre tour.</b> Présentez-vous au commerce.</p>
+
   {% elif t["statut"] == "servi" %}
     <p class="message ok">Merci, votre passage est terminé.</p>
+    <p><a href="{{ url_for('page_file', file_id=t['id_file']) }}">Prendre un nouveau ticket</a></p>
+
   {% elif t["statut"] == "absent" %}
     <p class="message">Vous avez été marqué absent.</p>
+    <p><a href="{{ url_for('page_file', file_id=t['id_file']) }}">Reprendre un ticket</a></p>
+
   {% else %}
-    <p class="message">Ce ticket est annulé.</p>
+    <p class="message">Votre ticket est annulé.</p>
+    <p><a href="{{ url_for('page_file', file_id=t['id_file']) }}">Reprendre un ticket</a></p>
+  {% endif %}
+
+  {% if t["statut"] in ("en_attente", "appele") %}
+  <div id="donnees" hidden
+       data-statut="{{ t['statut'] }}"
+       data-url="{{ url_for('etat_ticket', ticket_id=t['id']) }}"
+       data-reste="{{ reste }}"></div>
+
+  <script>
+    (function () {
+      var donnees = document.getElementById("donnees");
+      var statutInitial = donnees.dataset.statut;
+      var urlEtat = donnees.dataset.url;
+      var reste = parseInt(donnees.dataset.reste, 10);
+
+      var compte = document.getElementById("compte");
+      var position = document.getElementById("position");
+      var devantEl = document.getElementById("devant");
+      var devantLib = document.getElementById("devant-lib");
+      var alerte = document.getElementById("alerte");
+      var maj = document.getElementById("maj");
+      var btn = document.getElementById("btn-notif");
+      var dejaNotifie = {};
+
+      function p(n) { return n < 10 ? "0" + n : "" + n; }
+      function fmt(s) {
+        s = Math.max(0, s);
+        return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s % 3600 / 60)) + ":" + p(s % 60);
+      }
+      function afficher() { if (compte) compte.textContent = fmt(reste); }
+
+      function notifier(titre, texte, cle) {
+        if (dejaNotifie[cle]) return;
+        dejaNotifie[cle] = true;
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification(titre, { body: texte });
+        }
+      }
+
+      if (btn && "Notification" in window && Notification.permission === "default") {
+        btn.hidden = false;
+        btn.addEventListener("click", function () {
+          Notification.requestPermission().then(function () { btn.hidden = true; });
+        });
+      }
+
+      function majAlerte(devant) {
+        if (!alerte) return;
+        if (devant === 0) {
+          alerte.textContent = "Vous êtes le prochain.";
+          alerte.hidden = false;
+          notifier("QueueSmart", "Vous êtes le prochain.", "prochain");
+        } else if (devant <= 2) {
+          alerte.textContent = "Plus que " + devant + " personne" + (devant > 1 ? "s" : "") +
+                               " avant vous. Rapprochez-vous du commerce.";
+          alerte.hidden = false;
+          notifier("QueueSmart", "Plus que " + devant + " personne(s) avant vous.", "proche");
+        } else {
+          alerte.hidden = true;
+        }
+      }
+
+      function interroger() {
+        fetch(urlEtat, { cache: "no-store" })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            // Le statut a changé (appelé, servi, annulé…) : on recharge la page
+            if (d.statut !== statutInitial) {
+              if (d.statut === "appele") notifier("QueueSmart", "C’est votre tour !", "tour");
+              location.reload();
+              return;
+            }
+            if (statutInitial === "en_attente") {
+              reste = d.reste;
+              position.textContent = d.position;
+              devantEl.textContent = d.devant;
+              devantLib.textContent = "personne" + (d.devant > 1 ? "s" : "") + " devant vous";
+              majAlerte(d.devant);
+              afficher();
+            }
+            if (maj) maj.textContent = "Mise à jour automatique toutes les 5 secondes.";
+          })
+          .catch(function () {
+            if (maj) maj.textContent = "Reconnexion en cours…";
+          });
+      }
+
+      // Le compte à rebours descend d'une seconde à chaque seconde
+      setInterval(function () { if (reste > 0) { reste--; } afficher(); }, 1000);
+      interroger();
+      setInterval(interroger, 5000);
+    })();
+  </script>
   {% endif %}
 {% endblock %}

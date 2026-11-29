@@ -13,6 +13,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, "queuesmart.db")
 SCHEMA = os.path.join(BASE_DIR, "database", "schema.sql")
 
+LIBELLES = {
+    "en_attente": "En attente",
+    "appele": "Appelé",
+    "servi": "Servi",
+    "absent": "Absent",
+    "annule": "Annulé",
+}
+
 
 # ---------- Base de données ----------
 
@@ -71,6 +79,45 @@ def compter_devant(db, ticket):
         "WHERE id_file = ? AND numero < ? AND statut IN ('en_attente', 'appele')",
         (ticket["id_file"], ticket["numero"]),
     ).fetchone()[0]
+
+
+def duree_moyenne(db, file_id, duree_depart):
+    """Durée moyenne d'un service, en secondes.
+
+    Moyenne des 5 derniers tickets servis. Sans historique, on utilise
+    la durée de départ (en minutes) donnée à la création de la file.
+    Retourne (secondes, est_calculee_sur_des_services_reels).
+    """
+    lignes = db.execute(
+        "SELECT CAST(ROUND((julianday(heure_fin) - julianday(heure_appel)) * 86400) AS INTEGER) AS duree "
+        "FROM Ticket "
+        "WHERE id_file = ? AND statut = 'servi' "
+        "AND heure_appel IS NOT NULL AND heure_fin IS NOT NULL "
+        "ORDER BY heure_fin DESC, id DESC LIMIT 5",
+        (file_id,),
+    ).fetchall()
+    if not lignes:
+        return duree_depart * 60, False
+    return int(sum(l["duree"] for l in lignes) / len(lignes)), True
+
+
+def ticket_en_cours(db, file_id):
+    """Ticket actuellement appelé (service en cours), ou None."""
+    return db.execute(
+        "SELECT *, CAST((julianday('now') - julianday(heure_appel)) * 86400 AS INTEGER) AS ecoule "
+        "FROM Ticket WHERE id_file = ? AND statut = 'appele'",
+        (file_id,),
+    ).fetchone()
+
+
+@app.context_processor
+def variables_communes():
+    return {"LIBELLES": LIBELLES}
+
+
+@app.template_filter("hms")
+def filtre_hms(secondes):
+    return formater_duree(max(0, secondes))
 
 
 # ---------- Accueil, inscription, connexion ----------
@@ -147,8 +194,41 @@ def deconnexion():
 @app.route("/tableau-de-bord")
 @connexion_requise
 def tableau_de_bord():
+    """UC10 : le commerçant consulte sa file en cours."""
     ma_file = get_file(session["commerce_id"])
-    return render_template("tableau_de_bord.html", ma_file=ma_file)
+    if ma_file is None:
+        return render_template("tableau_de_bord.html", ma_file=None)
+
+    db = get_db()
+    id_file = ma_file["id"]
+    en_attente = db.execute(
+        "SELECT COUNT(*) FROM Ticket WHERE id_file = ? AND statut = 'en_attente'",
+        (id_file,),
+    ).fetchone()[0]
+    servis = db.execute(
+        "SELECT COUNT(*) FROM Ticket WHERE id_file = ? AND statut = 'servi'",
+        (id_file,),
+    ).fetchone()[0]
+    moyenne, reelle = duree_moyenne(db, id_file, ma_file["duree_depart"])
+    en_cours = ticket_en_cours(db, id_file)
+    tickets = db.execute(
+        "SELECT * FROM ("
+        "  SELECT id, numero, prenom, statut, "
+        "         strftime('%H:%M', heure_creation, 'localtime') AS heure, "
+        "         CASE WHEN statut = 'servi' THEN "
+        "           CAST(ROUND((julianday(heure_fin) - julianday(heure_appel)) * 86400) AS INTEGER) "
+        "         END AS duree "
+        "  FROM Ticket WHERE id_file = ? ORDER BY numero DESC LIMIT 30"
+        ") ORDER BY numero ASC",
+        (id_file,),
+    ).fetchall()
+    db.close()
+
+    return render_template(
+        "tableau_de_bord.html", ma_file=ma_file, en_attente=en_attente,
+        servis=servis, moyenne=moyenne, reelle=reelle,
+        en_cours=en_cours, tickets=tickets,
+    )
 
 
 @app.route("/file/creer", methods=["GET", "POST"])
@@ -198,6 +278,73 @@ def changer_statut():
     db.commit()
     db.close()
     flash("La file est maintenant " + ("ouverte." if nouveau == "ouverte" else "fermée."))
+    return redirect(url_for("tableau_de_bord"))
+
+
+@app.route("/file/appeler", methods=["POST"])
+@connexion_requise
+def appeler_suivant():
+    """UC11 : le commerçant appelle le client suivant."""
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        return redirect(url_for("creer_file"))
+
+    db = get_db()
+    if ticket_en_cours(db, ma_file["id"]):
+        flash("Un service est déjà en cours : clôturez-le d'abord.")
+    else:
+        suivant = db.execute(
+            "SELECT id, numero, prenom FROM Ticket "
+            "WHERE id_file = ? AND statut = 'en_attente' "
+            "ORDER BY numero ASC LIMIT 1",
+            (ma_file["id"],),
+        ).fetchone()
+        if suivant is None:
+            flash("Aucun client en attente.")
+        else:
+            db.execute(
+                "UPDATE Ticket SET statut = 'appele', heure_appel = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (suivant["id"],),
+            )
+            db.commit()
+            flash(f"Ticket n° {suivant['numero']} ({suivant['prenom']}) appelé.")
+    db.close()
+    return redirect(url_for("tableau_de_bord"))
+
+
+@app.route("/ticket/<int:ticket_id>/cloturer", methods=["POST"])
+@connexion_requise
+def cloturer_ticket(ticket_id):
+    """UC12 : le commerçant marque le ticket appelé comme servi ou absent."""
+    resultat = request.form.get("resultat")
+    ma_file = get_file(session["commerce_id"])
+    if resultat not in ("servi", "absent") or ma_file is None:
+        return redirect(url_for("tableau_de_bord"))
+
+    db = get_db()
+    # On vérifie que le ticket appartient bien à la file de ce commerçant
+    ticket = db.execute(
+        "SELECT * FROM Ticket WHERE id = ? AND id_file = ?",
+        (ticket_id, ma_file["id"]),
+    ).fetchone()
+
+    if ticket is None or ticket["statut"] != "appele":
+        flash("Ce ticket ne peut pas être clôturé.")
+    else:
+        db.execute(
+            "UPDATE Ticket SET statut = ?, heure_fin = CURRENT_TIMESTAMP WHERE id = ?",
+            (resultat, ticket_id),
+        )
+        db.commit()
+        if resultat == "servi":
+            moyenne, _ = duree_moyenne(db, ma_file["id"], ma_file["duree_depart"])
+            flash(f"Ticket n° {ticket['numero']} servi. "
+                  f"Nouvelle durée moyenne : {formater_duree(moyenne)}.")
+        else:
+            flash(f"Ticket n° {ticket['numero']} marqué absent. "
+                  "Il n'entre pas dans la durée moyenne.")
+    db.close()
     return redirect(url_for("tableau_de_bord"))
 
 

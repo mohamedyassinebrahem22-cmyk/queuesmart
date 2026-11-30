@@ -29,4 +29,4 @@ Puis ouvrir http://127.0.0.1:5000
 Le dossier `docs` contient le cahier des charges, les cas d'utilisation, le schéma de la base de données et les maquettes.
 
 ## Auteurs
-[Nom Prénom] et [Nom du binôme]
+[Mohamed Yassine Brahem] et [Ousama Msadak]

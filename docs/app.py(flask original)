@@ -1,9 +1,11 @@
+import io
 import os
 import sqlite3
 from functools import wraps
 
+import segno
 from flask import (Flask, render_template, request, redirect,
-                   url_for, session, flash, jsonify)
+                   url_for, session, flash, jsonify, send_file)
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
@@ -38,7 +40,17 @@ def init_db():
     connexion.close()
 
 
-if not os.path.exists(DATABASE):
+def base_prete():
+    """Vrai si les tables existent déjà dans la base."""
+    db = get_db()
+    existe = db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='Commerce'"
+    ).fetchone()
+    db.close()
+    return existe is not None
+
+
+if not base_prete():
     init_db()
 
 
@@ -48,10 +60,17 @@ def connexion_requise(fonction):
     """Réserve une page aux commerçants connectés."""
     @wraps(fonction)
     def verifier(*args, **kwargs):
-        if "commerce_id" not in session:
-            flash("Veuillez vous connecter.")
-            return redirect(url_for("connexion"))
-        return fonction(*args, **kwargs)
+        if "commerce_id" in session:
+            db = get_db()
+            existe = db.execute(
+                "SELECT 1 FROM Commerce WHERE id = ?", (session["commerce_id"],)
+            ).fetchone()
+            db.close()
+            if existe:
+                return fonction(*args, **kwargs)
+            session.clear()
+        flash("Veuillez vous connecter.")
+        return redirect(url_for("connexion"))
     return verifier
 
 
@@ -385,37 +404,7 @@ def cloturer_ticket(ticket_id):
     return redirect(url_for("tableau_de_bord"))
 
 
-@app.route("/file/simuler", methods=["POST"])
-@connexion_requise
-def simuler_client():
-    """OUTIL DE TEST : ajoute un faux client dans la file (à supprimer à la fin)."""
-    ma_file = get_file(session["commerce_id"])
-    if not ma_file:
-        return redirect(url_for("creer_file"))
-    if ma_file["statut"] != "ouverte":
-        flash("Ouvrez la file pour simuler un client.")
-        return redirect(url_for("tableau_de_bord"))
 
-    noms = ["Yassine", "Imen", "Walid", "Rim", "Hatem", "Nour"]
-    db = get_db()
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        dernier = db.execute(
-            "SELECT COALESCE(MAX(numero), 0) FROM Ticket WHERE id_file = ?",
-            (ma_file["id"],),
-        ).fetchone()[0]
-        numero = dernier + 1
-        prenom = noms[(numero - 1) % len(noms)]
-        db.execute(
-            "INSERT INTO Ticket (numero, prenom, statut, id_file) "
-            "VALUES (?, ?, 'en_attente', ?)",
-            (numero, prenom, ma_file["id"]),
-        )
-        db.commit()
-    finally:
-        db.close()
-    flash(f"Client de test ajouté : ticket n° {numero} ({prenom}).")
-    return redirect(url_for("tableau_de_bord"))
 
 
 # ---------- Côté client : page de la file et ticket ----------
@@ -549,6 +538,137 @@ def annuler_ticket(ticket_id):
         flash("Votre ticket est annulé.")
     db.close()
     return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+
+
+
+
+
+# ---------- QR code (commerçant) ----------
+
+def adresse_file(file_id):
+    """Adresse de la page client de la file, contenue dans le QR code.
+
+    On peut choisir l'adresse du site avec ?base=... (utile pour que le
+    QR code fonctionne sur un téléphone, voir plus bas).
+    """
+    base = request.args.get("base", "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = request.host_url.rstrip("/")
+    return base, base + url_for("page_file", file_id=file_id)
+
+
+@app.route("/file/qrcode")
+@connexion_requise
+def page_qrcode():
+    """UC13 : page qui affiche le QR code de la file."""
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        flash("Créez d'abord votre file.")
+        return redirect(url_for("creer_file"))
+    base, adresse = adresse_file(ma_file["id"])
+    return render_template("qrcode.html", ma_file=ma_file,
+                           base=base, adresse=adresse)
+
+
+@app.route("/file/qrcode.png")
+@connexion_requise
+def image_qrcode():
+    """Image PNG du QR code (affichée dans la page ou téléchargée)."""
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        return redirect(url_for("creer_file"))
+    _, adresse = adresse_file(ma_file["id"])
+
+    tampon = io.BytesIO()
+    segno.make(adresse, error="m").save(tampon, kind="png", scale=10, border=2)
+    tampon.seek(0)
+    return send_file(
+        tampon,
+        mimetype="image/png",
+        as_attachment=bool(request.args.get("telecharger")),
+        download_name="qrcode-file.png",
+    )
+
+
+# ---------- Statistiques (commerçant) ----------
+
+PERIODES = {
+    "jour": ("Aujourd’hui", "-0 days"),
+    "7": ("7 jours", "-6 days"),
+    "30": ("30 jours", "-29 days"),
+}
+
+
+@app.route("/statistiques")
+@connexion_requise
+def statistiques():
+    """UC14 : le commerçant consulte les statistiques de sa file."""
+    ma_file = get_file(session["commerce_id"])
+    if not ma_file:
+        flash("Créez d'abord votre file.")
+        return redirect(url_for("creer_file"))
+
+    periode = request.args.get("periode", "jour")
+    if periode not in PERIODES:
+        periode = "jour"
+
+    # Tickets de cette file, créés depuis le début de la période (heure locale)
+    filtre = ("id_file = ? "
+              "AND date(heure_creation, 'localtime') >= date('now', 'localtime', ?)")
+    params = (ma_file["id"], PERIODES[periode][1])
+
+    db = get_db()
+    lignes = db.execute(
+        "SELECT statut, COUNT(*) AS n FROM Ticket WHERE " + filtre + " GROUP BY statut",
+        params,
+    ).fetchall()
+    comptes = {ligne["statut"]: ligne["n"] for ligne in lignes}
+
+    attente = db.execute(
+        "SELECT AVG((julianday(heure_appel) - julianday(heure_creation)) * 86400) "
+        "FROM Ticket WHERE " + filtre + " AND heure_appel IS NOT NULL",
+        params,
+    ).fetchone()[0]
+
+    service = db.execute(
+        "SELECT AVG((julianday(heure_fin) - julianday(heure_appel)) * 86400) "
+        "FROM Ticket WHERE " + filtre + " AND statut = 'servi' "
+        "AND heure_appel IS NOT NULL AND heure_fin IS NOT NULL",
+        params,
+    ).fetchone()[0]
+
+    heures = db.execute(
+        "SELECT CAST(strftime('%H', heure_creation, 'localtime') AS INTEGER) AS h, "
+        "COUNT(*) AS n FROM Ticket WHERE " + filtre + " GROUP BY h",
+        params,
+    ).fetchall()
+    db.close()
+
+    # Graphique : nombre de clients par heure, de la première à la dernière heure active
+    par_heure = {ligne["h"]: ligne["n"] for ligne in heures}
+    barres, pointe = [], []
+    if par_heure:
+        maxi = max(par_heure.values())
+        for h in range(min(par_heure), max(par_heure) + 1):
+            n = par_heure.get(h, 0)
+            barres.append({"h": f"{h:02d}h", "n": n, "pct": round(100 * n / maxi)})
+            if n == maxi:
+                pointe.append(f"{h:02d}h–{h + 1:02d}h")
+
+    return render_template(
+        "statistiques.html", ma_file=ma_file, periode=periode, periodes=PERIODES,
+        total=sum(comptes.values()),
+        servis=comptes.get("servi", 0),
+        absents=comptes.get("absent", 0),
+        annules=comptes.get("annule", 0),
+        attente=None if attente is None else int(round(attente)),
+        service=None if service is None else int(round(service)),
+        barres=barres, pointe=pointe,
+    )
+
+
+
 
 
 if __name__ == "__main__":

@@ -1,1 +1,54 @@
+{% extends "base.html" %}
+{% block titre %}Statistiques{% endblock %}
+{% block classe %} large{% endblock %}
+{% block contenu %}
+  <h1>Statistiques</h1>
+  <p class="sous-titre">{{ session["commerce_nom"] }} · {{ ma_file["nom"] }}</p>
 
+  <div class="periodes">
+    {% for cle, valeur in periodes.items() %}
+      <a class="periode{% if cle == periode %} actif{% endif %}"
+         href="{{ url_for('statistiques', periode=cle) }}">{{ valeur[0] }}</a>
+    {% endfor %}
+  </div>
+
+  {% if total == 0 %}
+    <p class="message">Pas encore de données sur cette période.</p>
+  {% else %}
+    <div class="stats grille">
+      <div class="stat"><b>{{ servis }}</b><span>clients servis</span></div>
+      <div class="stat"><b>{{ absents }}</b><span>absents</span></div>
+      <div class="stat"><b>{{ annules }}</b><span>annulations</span></div>
+    </div>
+
+    <div class="stats grille">
+      <div class="stat">
+        <b>{% if attente is not none %}{{ attente|hms }}{% else %}—{% endif %}</b>
+        <span>temps d’attente moyen</span>
+      </div>
+      <div class="stat">
+        <b>{% if service is not none %}{{ service|hms }}{% else %}—{% endif %}</b>
+        <span>durée moyenne de service</span>
+      </div>
+    </div>
+
+    <h2>Clients par heure</h2>
+    <div class="barres">
+      {% for b in barres %}
+        <div class="barre">
+          <span class="val">{{ b["n"] }}</span>
+             <div class="zone"><div class="colonne" data-pct="{{ b['pct'] }}"></div></div>
+          <span class="heure">{{ b["h"] }}</span>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="sous-titre">Heure de pointe : <b>{{ pointe|join(", ") }}</b></p>
+  {% endif %}
+
+  <p><a href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a></p>
+    <script>
+    document.querySelectorAll(".colonne").forEach(function (c) {
+      c.style.height = c.dataset.pct + "%";
+    });
+  </script>
+{% endblock %}

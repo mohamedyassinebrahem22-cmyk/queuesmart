@@ -19,9 +19,6 @@
           {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
         </button>
       </form>
-      <form method="post" action="{{ url_for('simuler_client') }}">
-        <button type="submit" class="secondaire">Simuler un client (test)</button>
-      </form>
     </div>
 
     <div class="stats">
@@ -73,6 +70,8 @@
     {% else %}
       <p>Aucun client en attente.</p>
     {% endif %}
+        <p><a href="{{ url_for('statistiques') }}">Voir les statistiques</a></p>
+        <p><a href="{{ url_for('page_qrcode') }}">Afficher le QR code de ma file</a></p>
 
     <p><a href="{{ url_for('page_file', file_id=ma_file['id']) }}" target="_blank">Voir la page client de ma file</a></p>
   {% else %}

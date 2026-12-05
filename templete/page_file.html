@@ -1,14 +1,16 @@
 {% extends "base.html" %}
-{% block titre %}{{ f["commerce_nom"] }}{% endblock %}
+{% block titre %}{{ f["commerce_nom"] }} · QueueSmart{% endblock %}
+{% block menu %}{% endblock %}
 {% block contenu %}
-  <h1>{{ f["commerce_nom"] }}</h1>
-  <p class="sous-titre">{{ f["nom"] }}</p>
-
-  {% if f["statut"] == "ouverte" %}
-    <span class="pastille ouverte">File ouverte</span>
-  {% else %}
-    <span class="pastille fermee">File fermée</span>
-  {% endif %}
+  <div class="entete-file">
+    <h1>{{ f["commerce_nom"] }}</h1>
+    <p class="sous-titre">{{ f["nom"] }}</p>
+    {% if f["statut"] == "ouverte" %}
+      <span class="pastille ouverte">File ouverte</span>
+    {% else %}
+      <span class="pastille fermee">File fermée</span>
+    {% endif %}
+  </div>
 
   <div class="stats">
     <div class="stat">
@@ -23,12 +25,13 @@
 
   {% if f["statut"] == "ouverte" %}
     <form method="post" action="{{ url_for('prendre_ticket', file_id=f['id']) }}">
-      <label>Votre prénom (facultatif)
-        <input type="text" name="prenom" maxlength="50">
+      <label>Votre prénom <span class="facultatif">(facultatif)</span>
+        <input type="text" name="prenom" maxlength="50" placeholder="Ex. Leila" autocomplete="given-name">
       </label>
-      <button type="submit">Prendre un ticket</button>
+      <button type="submit" class="gros">🎟️ Prendre un ticket</button>
     </form>
+    <p class="note centre">Pas de compte à créer. Vous suivrez votre place sur ce téléphone.</p>
   {% else %}
-    <p>La file est fermée pour le moment.</p>
+    <p class="message">La file est fermée pour le moment. Revenez un peu plus tard.</p>
   {% endif %}
 {% endblock %}

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block titre %}Statistiques{% endblock %}
+{% block titre %}Statistiques · QueueSmart{% endblock %}
 {% block classe %} large{% endblock %}
 {% block contenu %}
   <h1>Statistiques</h1>
@@ -37,18 +37,18 @@
       {% for b in barres %}
         <div class="barre">
           <span class="val">{{ b["n"] }}</span>
-             <div class="zone"><div class="colonne" data-pct="{{ b['pct'] }}"></div></div>
+          <div class="zone"><div class="colonne" data-pct="{{ b['pct'] }}"></div></div>
           <span class="heure">{{ b["h"] }}</span>
         </div>
       {% endfor %}
     </div>
-    <p class="sous-titre">Heure de pointe : <b>{{ pointe|join(", ") }}</b></p>
+    <p class="note">Heure de pointe : <b>{{ pointe|join(", ") }}</b></p>
+    <script>
+      document.querySelectorAll(".colonne").forEach(function (c) {
+        c.style.height = c.dataset.pct + "%";
+      });
+    </script>
   {% endif %}
 
-  <p><a href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a></p>
-    <script>
-    document.querySelectorAll(".colonne").forEach(function (c) {
-      c.style.height = c.dataset.pct + "%";
-    });
-  </script>
+  <a class="bouton secondaire" href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a>
 {% endblock %}

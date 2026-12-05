@@ -1,8 +1,8 @@
-
 {% extends "base.html" %}
-{% block titre %}QR code{% endblock %}
+{% block titre %}QR code · QueueSmart{% endblock %}
 {% block contenu %}
   <h1 class="no-print">QR code de votre file</h1>
+  <p class="sous-titre no-print">Imprimez-le et affichez-le dans votre commerce : vos clients le scannent pour prendre un ticket.</p>
 
   <div class="qr">
     <h2 class="qr-titre">{{ session["commerce_nom"] }}</h2>
@@ -14,16 +14,16 @@
 
   <div class="actions no-print">
     <a class="bouton" href="{{ url_for('image_qrcode', base=base, telecharger=1) }}">Télécharger</a>
-    <button type="button" onclick="window.print()">Imprimer</button>
+    <button type="button" class="secondaire" onclick="window.print()">Imprimer</button>
   </div>
 
   <form method="get" class="no-print">
     <label>Adresse du site
       <input type="text" name="base" value="{{ base }}">
     </label>
-    <p class="sous-titre">Pour que le QR code fonctionne sur un téléphone, cette adresse doit pouvoir être ouverte depuis le téléphone (pas 127.0.0.1).</p>
+    <p class="note">Pour que le QR code fonctionne sur un téléphone, cette adresse doit pouvoir être ouverte depuis le téléphone (pas 127.0.0.1).</p>
     <button type="submit" class="secondaire">Mettre à jour le QR code</button>
   </form>
 
-  <p class="no-print"><a href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a></p>
+  <a class="bouton secondaire no-print" href="{{ url_for('tableau_de_bord') }}">Retour au tableau de bord</a>
 {% endblock %}

@@ -1,15 +1,18 @@
+import calendar
 import io
 import os
 import sqlite3
+import time
 from functools import wraps
 
 import segno
-from flask import (Flask, render_template, request, redirect,
-                   url_for, session, flash, jsonify, send_file)
+from flask import (Flask, render_template, request, redirect, url_for,
+                   session, flash, jsonify, send_file, Response)
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.secret_key = "remplace-moi-par-une-longue-phrase-secrete"
+# En ligne, la clé vient du fichier WSGI (variable SECRET_KEY) ; en local, valeur par défaut.
+app.secret_key = os.environ.get("SECRET_KEY", "cle-de-developpement-locale")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, "queuesmart.db")
@@ -91,6 +94,11 @@ def formater_duree(secondes):
     return f"{heures:02d}:{minutes:02d}:{secondes:02d}"
 
 
+def en_secondes(texte):
+    """Transforme une date de la base (UTC, 'AAAA-MM-JJ HH:MM:SS') en secondes."""
+    return calendar.timegm(time.strptime(texte, "%Y-%m-%d %H:%M:%S"))
+
+
 def duree_moyenne(db, file_id, duree_depart):
     """Durée moyenne d'un service, en secondes.
 
@@ -120,27 +128,55 @@ def ticket_en_cours(db, file_id):
     ).fetchone()
 
 
-def devant_et_reste(db, file_id, numero_limite, moyenne):
-    """Personnes devant un numéro et temps d'attente restant (en secondes).
+def estimer(db, file_id, numero_limite, cree, moyenne):
+    """Estime l'attente avant un ticket (ou avant un nouvel arrivant).
 
-    - un client en attente compte pour une durée moyenne entière ;
-    - le client déjà appelé compte pour ce qu'il reste de sa durée moyenne
-      (0 si son service dépasse déjà la moyenne).
+    Principe : l'estimation est une HEURE PRÉVUE (une cible). Elle ne change
+    que lorsqu'un événement se produit (appel, fin de service, annulation,
+    nouvelle durée moyenne). Entre deux événements, le temps restant ne fait
+    que diminuer : il ne remonte donc jamais tout seul.
+
+    - un service en cours finit à : heure d'appel + durée moyenne ;
+    - chaque client en attente devant ajoute une durée moyenne ;
+    - si personne n'est servi, on part du dernier événement (arrivée du
+      ticket ou fin du dernier service devant lui).
+
+    Retourne (personnes_devant, secondes_restantes, estimation_figee).
+    L'estimation est « figée » quand le service en cours dépasse la durée
+    moyenne : on ne sait pas quand il se termine.
     """
-    lignes = db.execute(
-        "SELECT statut, "
-        "CAST((julianday('now') - julianday(heure_appel)) * 86400 AS INTEGER) AS ecoule "
-        "FROM Ticket "
+    maintenant = time.time()
+    devant_lignes = db.execute(
+        "SELECT statut, heure_appel FROM Ticket "
         "WHERE id_file = ? AND numero < ? AND statut IN ('en_attente', 'appele')",
         (file_id, numero_limite),
     ).fetchall()
-    reste = 0
-    for ligne in lignes:
-        if ligne["statut"] == "appele":
-            reste += max(0, moyenne - (ligne["ecoule"] or 0))
-        else:
-            reste += moyenne
-    return len(lignes), reste
+    devant = len(devant_lignes)
+    if devant == 0:
+        return 0, 0, False
+
+    en_service = [l for l in devant_lignes if l["statut"] == "appele"]
+    en_attente = devant - len(en_service)
+
+    if en_service:
+        fin_prevue = en_secondes(en_service[0]["heure_appel"]) + moyenne
+        if maintenant <= fin_prevue:
+            cible = fin_prevue + en_attente * moyenne
+            return devant, max(0, int(round(cible - maintenant))), False
+        # Le service dépasse la durée moyenne : estimation figée
+        return devant, int(en_attente * moyenne), True
+
+    # Personne n'est servi : on part du dernier événement
+    derniere_fin = db.execute(
+        "SELECT MAX(heure_fin) FROM Ticket "
+        "WHERE id_file = ? AND numero < ? AND heure_fin IS NOT NULL",
+        (file_id, numero_limite),
+    ).fetchone()[0]
+    reference = cree
+    if derniere_fin:
+        reference = max(cree, en_secondes(derniere_fin))
+    cible = reference + en_attente * moyenne
+    return devant, max(0, int(round(cible - maintenant))), False
 
 
 def charger_ticket(db, ticket_id):
@@ -158,12 +194,15 @@ def charger_ticket(db, ticket_id):
 
 def calculer_etat(db, ticket):
     """État du ticket : statut, personnes devant, position, temps restant."""
-    devant, reste = 0, 0
+    devant, reste, fige = 0, 0, False
     if ticket["statut"] == "en_attente":
         moyenne, _ = duree_moyenne(db, ticket["id_file"], ticket["duree_depart"])
-        devant, reste = devant_et_reste(db, ticket["id_file"], ticket["numero"], moyenne)
+        devant, reste, fige = estimer(
+            db, ticket["id_file"], ticket["numero"],
+            en_secondes(ticket["heure_creation"]), moyenne,
+        )
     return {"statut": ticket["statut"], "devant": devant,
-            "position": devant + 1, "reste": reste}
+            "position": devant + 1, "reste": reste, "fige": fige}
 
 
 @app.context_processor
@@ -404,153 +443,13 @@ def cloturer_ticket(ticket_id):
     return redirect(url_for("tableau_de_bord"))
 
 
-
-
-
-# ---------- Côté client : page de la file et ticket ----------
-
-@app.route("/f/<int:file_id>")
-def page_file(file_id):
-    """UC1 : page d'accueil de la file, vue par le client."""
-    db = get_db()
-    ma_file = db.execute(
-        "SELECT File.*, Commerce.nom AS commerce_nom "
-        "FROM File JOIN Commerce ON Commerce.id = File.id_commerce "
-        "WHERE File.id = ?",
-        (file_id,),
-    ).fetchone()
-    if ma_file is None:
-        db.close()
-        return render_template("file_introuvable.html"), 404
-
-    moyenne, _ = duree_moyenne(db, file_id, ma_file["duree_depart"])
-    en_attente, reste = devant_et_reste(db, file_id, 10**9, moyenne)
-    db.close()
-
-    return render_template("page_file.html", f=ma_file,
-                           en_attente=en_attente, attente=formater_duree(reste))
-
-
-@app.route("/f/<int:file_id>/ticket", methods=["POST"])
-def prendre_ticket(file_id):
-    """UC2 : le client prend un ticket."""
-    db = get_db()
-    ma_file = db.execute("SELECT * FROM File WHERE id = ?", (file_id,)).fetchone()
-    if ma_file is None:
-        db.close()
-        return render_template("file_introuvable.html"), 404
-
-    # Cas particulier : la file est fermée
-    if ma_file["statut"] != "ouverte":
-        db.close()
-        flash("La file est fermée : impossible de prendre un ticket.")
-        return redirect(url_for("page_file", file_id=file_id))
-
-    # Cas particulier : ce téléphone a déjà un ticket actif dans cette file
-    ancien_id = session.get("ticket_id")
-    if ancien_id:
-        actif = db.execute(
-            "SELECT id FROM Ticket "
-            "WHERE id = ? AND id_file = ? AND statut IN ('en_attente', 'appele')",
-            (ancien_id, file_id),
-        ).fetchone()
-        if actif:
-            db.close()
-            flash("Vous avez déjà un ticket actif.")
-            return redirect(url_for("suivi_ticket", ticket_id=ancien_id))
-
-    prenom = request.form.get("prenom", "").strip()[:50]
-
-    try:
-        # BEGIN IMMEDIATE bloque les autres écritures pendant qu'on calcule le numéro :
-        # deux clients simultanés ne peuvent donc pas obtenir le même numéro.
-        db.execute("BEGIN IMMEDIATE")
-        dernier = db.execute(
-            "SELECT COALESCE(MAX(numero), 0) FROM Ticket WHERE id_file = ?",
-            (file_id,),
-        ).fetchone()[0]
-        numero = dernier + 1
-        if not prenom:
-            prenom = f"Client {numero}"
-        curseur = db.execute(
-            "INSERT INTO Ticket (numero, prenom, statut, id_file) "
-            "VALUES (?, ?, 'en_attente', ?)",
-            (numero, prenom, file_id),
-        )
-        db.commit()
-        ticket_id = curseur.lastrowid
-    finally:
-        db.close()
-
-    session["ticket_id"] = ticket_id
-    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
-
-
-@app.route("/ticket/<int:ticket_id>")
-def suivi_ticket(ticket_id):
-    """UC3 : page de suivi du ticket (la mise à jour en direct se fait en JavaScript)."""
-    db = get_db()
-    ticket = charger_ticket(db, ticket_id)
-    if ticket is None:
-        db.close()
-        return render_template("file_introuvable.html"), 404
-    etat = calculer_etat(db, ticket)
-    db.close()
-    return render_template("suivi_ticket.html", t=ticket,
-                           devant=etat["devant"], reste=etat["reste"])
-
-
-@app.route("/ticket/<int:ticket_id>/etat")
-def etat_ticket(ticket_id):
-    """Renvoie l'état du ticket en JSON : la page l'interroge toutes les 5 secondes."""
-    db = get_db()
-    ticket = charger_ticket(db, ticket_id)
-    if ticket is None:
-        db.close()
-        return jsonify({"erreur": "introuvable"}), 404
-    etat = calculer_etat(db, ticket)
-    db.close()
-    return jsonify(etat)
-
-
-@app.route("/ticket/<int:ticket_id>/annuler", methods=["POST"])
-def annuler_ticket(ticket_id):
-    """UC5 : le client annule son ticket (seulement s'il est encore en attente)."""
-    if session.get("ticket_id") != ticket_id:
-        flash("Vous ne pouvez annuler que votre propre ticket.")
-        return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
-
-    db = get_db()
-    ticket = db.execute("SELECT * FROM Ticket WHERE id = ?", (ticket_id,)).fetchone()
-    if ticket is None:
-        db.close()
-        return render_template("file_introuvable.html"), 404
-
-    if ticket["statut"] != "en_attente":
-        flash("Ce ticket ne peut plus être annulé (déjà appelé ou terminé).")
-    else:
-        db.execute(
-            "UPDATE Ticket SET statut = 'annule' "
-            "WHERE id = ? AND statut = 'en_attente'",
-            (ticket_id,),
-        )
-        db.commit()
-        flash("Votre ticket est annulé.")
-    db.close()
-    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
-
-
-
-
-
-
 # ---------- QR code (commerçant) ----------
 
 def adresse_file(file_id):
     """Adresse de la page client de la file, contenue dans le QR code.
 
     On peut choisir l'adresse du site avec ?base=... (utile pour que le
-    QR code fonctionne sur un téléphone, voir plus bas).
+    QR code fonctionne sur un téléphone).
     """
     base = request.args.get("base", "").strip().rstrip("/")
     if not base.startswith(("http://", "https://")):
@@ -668,7 +567,156 @@ def statistiques():
     )
 
 
+# ---------- Côté client : page de la file et ticket ----------
 
+@app.route("/f/<int:file_id>")
+def page_file(file_id):
+    """UC1 : page d'accueil de la file, vue par le client."""
+    db = get_db()
+    ma_file = db.execute(
+        "SELECT File.*, Commerce.nom AS commerce_nom "
+        "FROM File JOIN Commerce ON Commerce.id = File.id_commerce "
+        "WHERE File.id = ?",
+        (file_id,),
+    ).fetchone()
+    if ma_file is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    moyenne, _ = duree_moyenne(db, file_id, ma_file["duree_depart"])
+    en_attente, reste, _ = estimer(db, file_id, 10**9, time.time(), moyenne)
+    db.close()
+
+    return render_template("page_file.html", f=ma_file,
+                           en_attente=en_attente, attente=formater_duree(reste))
+
+
+@app.route("/f/<int:file_id>/ticket", methods=["POST"])
+def prendre_ticket(file_id):
+    """UC2 : le client prend un ticket."""
+    db = get_db()
+    ma_file = db.execute("SELECT * FROM File WHERE id = ?", (file_id,)).fetchone()
+    if ma_file is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    # Cas particulier : la file est fermée
+    if ma_file["statut"] != "ouverte":
+        db.close()
+        flash("La file est fermée : impossible de prendre un ticket.")
+        return redirect(url_for("page_file", file_id=file_id))
+
+    # Cas particulier : ce téléphone a déjà un ticket actif dans cette file
+    ancien_id = session.get("ticket_id")
+    if ancien_id:
+        actif = db.execute(
+            "SELECT id FROM Ticket "
+            "WHERE id = ? AND id_file = ? AND statut IN ('en_attente', 'appele')",
+            (ancien_id, file_id),
+        ).fetchone()
+        if actif:
+            db.close()
+            flash("Vous avez déjà un ticket actif.")
+            return redirect(url_for("suivi_ticket", ticket_id=ancien_id))
+
+    prenom = request.form.get("prenom", "").strip()[:50]
+
+    try:
+        # BEGIN IMMEDIATE bloque les autres écritures pendant qu'on calcule le numéro :
+        # deux clients simultanés ne peuvent donc pas obtenir le même numéro.
+        db.execute("BEGIN IMMEDIATE")
+        dernier = db.execute(
+            "SELECT COALESCE(MAX(numero), 0) FROM Ticket WHERE id_file = ?",
+            (file_id,),
+        ).fetchone()[0]
+        numero = dernier + 1
+        if not prenom:
+            prenom = f"Client {numero}"
+        curseur = db.execute(
+            "INSERT INTO Ticket (numero, prenom, statut, id_file) "
+            "VALUES (?, ?, 'en_attente', ?)",
+            (numero, prenom, file_id),
+        )
+        db.commit()
+        ticket_id = curseur.lastrowid
+    finally:
+        db.close()
+
+    session["ticket_id"] = ticket_id
+    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+
+@app.route("/ticket/<int:ticket_id>")
+def suivi_ticket(ticket_id):
+    """UC3 : page de suivi du ticket (mise à jour en direct par JavaScript)."""
+    db = get_db()
+    ticket = charger_ticket(db, ticket_id)
+    if ticket is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+    etat = calculer_etat(db, ticket)
+    db.close()
+    return render_template("suivi_ticket.html", t=ticket, devant=etat["devant"],
+                           reste=etat["reste"], fige=etat["fige"])
+
+
+@app.route("/ticket/<int:ticket_id>/etat")
+def etat_ticket(ticket_id):
+    """État du ticket en JSON : la page le demande toutes les 5 secondes."""
+    db = get_db()
+    ticket = charger_ticket(db, ticket_id)
+    if ticket is None:
+        db.close()
+        return jsonify({"erreur": "introuvable"}), 404
+    etat = calculer_etat(db, ticket)
+    db.close()
+    return jsonify(etat)
+
+
+@app.route("/ticket/<int:ticket_id>/annuler", methods=["POST"])
+def annuler_ticket(ticket_id):
+    """UC5 : le client annule son ticket (seulement s'il est encore en attente)."""
+    if session.get("ticket_id") != ticket_id:
+        flash("Vous ne pouvez annuler que votre propre ticket.")
+        return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+    db = get_db()
+    ticket = db.execute("SELECT * FROM Ticket WHERE id = ?", (ticket_id,)).fetchone()
+    if ticket is None:
+        db.close()
+        return render_template("file_introuvable.html"), 404
+
+    if ticket["statut"] != "en_attente":
+        flash("Ce ticket ne peut plus être annulé (déjà appelé ou terminé).")
+    else:
+        # heure_fin enregistre le moment de l'annulation : les clients derrière
+        # voient leur estimation diminuer à partir de cet instant.
+        db.execute(
+            "UPDATE Ticket SET statut = 'annule', heure_fin = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND statut = 'en_attente'",
+            (ticket_id,),
+        )
+        db.commit()
+        flash("Votre ticket est annulé.")
+    db.close()
+    return redirect(url_for("suivi_ticket", ticket_id=ticket_id))
+
+
+@app.route("/sw.js")
+def service_worker():
+    """Petit « service worker » : nécessaire pour afficher les notifications sur mobile."""
+    code = (
+        "self.addEventListener('install', function (e) { self.skipWaiting(); });\n"
+        "self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });\n"
+        "self.addEventListener('notificationclick', function (e) {\n"
+        "  e.notification.close();\n"
+        "  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true })\n"
+        "    .then(function (l) { if (l.length) { return l[0].focus(); } }));\n"
+        "});\n"
+    )
+    reponse = Response(code, mimetype="application/javascript")
+    reponse.headers["Cache-Control"] = "no-cache"
+    return reponse
 
 
 if __name__ == "__main__":

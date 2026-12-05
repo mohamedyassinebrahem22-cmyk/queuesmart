@@ -3,15 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b7f86">
   <title>{% block titre %}QueueSmart{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  <header class="entete no-print">
+    <a class="marque" href="{{ url_for('accueil') }}"><span class="logo">Q</span>QueueSmart</a>
+    {% block menu %}
+      {% if session.get("commerce_id") %}
+        <nav class="menu">
+          <a href="{{ url_for('tableau_de_bord') }}">Tableau de bord</a>
+          <a href="{{ url_for('statistiques') }}">Statistiques</a>
+          <a href="{{ url_for('page_qrcode') }}">QR code</a>
+          <a href="{{ url_for('deconnexion') }}">Déconnexion</a>
+        </nav>
+      {% endif %}
+    {% endblock %}
+  </header>
+
   <main class="carte{% block classe %}{% endblock %}">
     {% for message in get_flashed_messages() %}
       <p class="message">{{ message }}</p>
     {% endfor %}
     {% block contenu %}{% endblock %}
   </main>
+
+  <p class="pied no-print">QueueSmart · Fini la queue, gardez votre temps</p>
 </body>
 </html>

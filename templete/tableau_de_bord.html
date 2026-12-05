@@ -1,24 +1,18 @@
 {% extends "base.html" %}
-{% block titre %}Tableau de bord{% endblock %}
+{% block titre %}Tableau de bord · QueueSmart{% endblock %}
 {% block classe %} large{% endblock %}
 {% block contenu %}
-  <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
-
   {% if ma_file %}
-    <p class="sous-titre">{{ ma_file["nom"] }}</p>
-
-    {% if ma_file["statut"] == "ouverte" %}
-      <span class="pastille ouverte">File ouverte</span>
-    {% else %}
-      <span class="pastille fermee">File fermée</span>
-    {% endif %}
-
-        <div class="actions">
-      <form method="post" action="{{ url_for('changer_statut') }}">
-        <button type="submit" class="secondaire">
-          {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
-        </button>
-      </form>
+    <div class="titre-ligne">
+      <div>
+        <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
+        <p class="sous-titre">{{ ma_file["nom"] }}</p>
+      </div>
+      {% if ma_file["statut"] == "ouverte" %}
+        <span class="pastille ouverte">File ouverte</span>
+      {% else %}
+        <span class="pastille fermee">File fermée</span>
+      {% endif %}
     </div>
 
     <div class="stats">
@@ -32,24 +26,35 @@
 
     {% if en_cours %}
       <div class="encours">
-        Service en cours : ticket n° {{ en_cours["numero"] }} · {{ en_cours["prenom"] }} ·
-        <b id="chrono" data-ecoule="{{ en_cours['ecoule'] }}">{{ en_cours["ecoule"]|hms }}</b>
+        <div>Service en cours : ticket n° {{ en_cours["numero"] }} · {{ en_cours["prenom"] }}</div>
+        <div class="chrono" id="chrono" data-ecoule="{{ en_cours['ecoule'] }}">{{ en_cours["ecoule"]|hms }}</div>
       </div>
       <div class="actions">
         <form method="post" action="{{ url_for('cloturer_ticket', ticket_id=en_cours['id']) }}">
-          <button type="submit" name="resultat" value="servi" class="secondaire">Servi</button>
+          <button type="submit" name="resultat" value="servi" class="succes">✔ Servi</button>
         </form>
         <form method="post" action="{{ url_for('cloturer_ticket', ticket_id=en_cours['id']) }}">
-          <button type="submit" name="resultat" value="absent" class="secondaire">Absent</button>
+          <button type="submit" name="resultat" value="absent" class="secondaire danger">Absent</button>
         </form>
       </div>
     {% else %}
-      <p class="sous-titre">Aucun service en cours.</p>
+      <p class="note">Aucun service en cours.</p>
     {% endif %}
 
     <form method="post" action="{{ url_for('appeler_suivant') }}">
-      <button type="submit" {% if en_cours or en_attente == 0 %}disabled{% endif %}>Appeler le suivant</button>
+      <button type="submit" class="gros" {% if en_cours or en_attente == 0 %}disabled{% endif %}>📣 Appeler le suivant</button>
     </form>
+
+    <div class="actions">
+      <form method="post" action="{{ url_for('changer_statut') }}">
+        <button type="submit" class="secondaire">
+          {% if ma_file["statut"] == "ouverte" %}Fermer la file{% else %}Ouvrir la file{% endif %}
+        </button>
+      </form>
+      <a class="bouton secondaire" href="{{ url_for('page_qrcode') }}">QR code de la file</a>
+      <a class="bouton secondaire" href="{{ url_for('statistiques') }}">Statistiques</a>
+      <a class="bouton secondaire" href="{{ url_for('page_file', file_id=ma_file['id']) }}" target="_blank">Voir la page client</a>
+    </div>
 
     <h2>Tickets</h2>
     {% if tickets %}
@@ -58,7 +63,7 @@
           <tr><th>Ticket</th><th>Client</th><th>Statut</th><th>Créé à</th><th>Durée</th></tr>
           {% for t in tickets %}
             <tr>
-              <td>n° {{ t["numero"] }}</td>
+              <td><b>n° {{ t["numero"] }}</b></td>
               <td>{{ t["prenom"] }}</td>
               <td><span class="badge b-{{ t['statut'] }}">{{ LIBELLES[t["statut"]] }}</span></td>
               <td>{{ t["heure"] }}</td>
@@ -68,33 +73,28 @@
         </table>
       </div>
     {% else %}
-      <p>Aucun client en attente.</p>
+      <p class="note">Aucun client pour le moment. Affichez le QR code dans votre commerce pour que vos clients prennent un ticket.</p>
     {% endif %}
-        <p><a href="{{ url_for('statistiques') }}">Voir les statistiques</a></p>
-        <p><a href="{{ url_for('page_qrcode') }}">Afficher le QR code de ma file</a></p>
 
-    <p><a href="{{ url_for('page_file', file_id=ma_file['id']) }}" target="_blank">Voir la page client de ma file</a></p>
+    <script>
+      // Chronomètre du service en cours
+      (function () {
+        var el = document.getElementById("chrono");
+        if (!el) return;
+        var s = parseInt(el.dataset.ecoule, 10);
+        function p(n) { return n < 10 ? "0" + n : "" + n; }
+        function afficher() {
+          el.textContent = p(Math.floor(s / 3600)) + ":" + p(Math.floor(s % 3600 / 60)) + ":" + p(s % 60);
+        }
+        afficher();
+        setInterval(function () { s++; afficher(); }, 1000);
+      })();
+      // Actualisation automatique de la liste toutes les 10 secondes
+      setTimeout(function () { location.reload(); }, 10000);
+    </script>
   {% else %}
-    <p>Vous n’avez pas encore de file.</p>
-    <p><a href="{{ url_for('creer_file') }}">Créer ma file</a></p>
+    <h1>Bonjour, {{ session["commerce_nom"] }}</h1>
+    <p class="sous-titre">Vous n’avez pas encore de file d’attente.</p>
+    <a class="bouton gros" href="{{ url_for('creer_file') }}">Créer ma file</a>
   {% endif %}
-
-  <p><a href="{{ url_for('deconnexion') }}">Se déconnecter</a></p>
-
-  <script>
-    // Chronomètre du service en cours
-    (function () {
-      var el = document.getElementById("chrono");
-      if (!el) return;
-      var s = parseInt(el.dataset.ecoule, 10);
-      function p(n) { return n < 10 ? "0" + n : "" + n; }
-      function afficher() {
-        el.textContent = p(Math.floor(s / 3600)) + ":" + p(Math.floor(s % 3600 / 60)) + ":" + p(s % 60);
-      }
-      afficher();
-      setInterval(function () { s++; afficher(); }, 1000);
-    })();
-    // Actualisation automatique de la liste toutes les 10 secondes
-    setTimeout(function () { location.reload(); }, 10000);
-  </script>
 {% endblock %}
